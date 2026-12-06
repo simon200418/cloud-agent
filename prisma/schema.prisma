@@ -1,0 +1,114 @@
+// Cloud coding agent — data model.
+//
+// Deliberately small. Runs and sandboxes are the only tables that carry
+// real operational weight; everything else exists to hang them off a user.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id        String   @id @default(cuid())
+  email     String   @unique
+  name      String?
+  createdAt DateTime @default(now())
+
+  installations Installation[]
+  runs          Run[]
+}
+
+/// A GitHub App installation the user has granted us.
+/// We never store a long-lived token; installation tokens are minted
+/// on demand and expire.
+model Installation {
+  id             String   @id @default(cuid())
+  githubId       Int      @unique
+  accountLogin   String
+  createdAt      DateTime @default(now())
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  runs Run[]
+
+  @@index([userId])
+}
+
+enum RunStatus {
+  queued
+  starting
+  cloning
+  running
+  pushing
+  succeeded
+  failed
+  cancelled
+  timed_out
+}
+
+model Run {
+  id             String    @id @default(cuid())
+  status         RunStatus @default(queued)
+  task           String
+  repoFullName   String
+  baseBranch     String
+  headBranch     String?
+  pullRequestUrl String?
+  error          String?
+
+  inputTokens  Int @default(0)
+  outputTokens Int @default(0)
+
+  createdAt  DateTime  @default(now())
+  startedAt  DateTime?
+  finishedAt DateTime?
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  installationId String
+  installation   Installation @relation(fields: [installationId], references: [id], onDelete: Cascade)
+
+  sandbox Sandbox?
+  logs    LogLine[]
+
+  @@index([userId, createdAt])
+  @@index([status])
+}
+
+/// One sandbox, tracked so orphans can be reaped after a crash.
+/// `externalId` is the container id (docker) or sandbox id (e2b).
+model Sandbox {
+  id         String    @id @default(cuid())
+  provider   String
+  externalId String
+  image      String
+  disposedAt DateTime?
+  createdAt  DateTime  @default(now())
+
+  runId String @unique
+  run   Run    @relation(fields: [runId], references: [id], onDelete: Cascade)
+
+  @@index([disposedAt])
+  @@index([provider, externalId])
+}
+
+/// Persisted log history, so a browser that connects late can replay.
+/// Live streaming goes over Redis + socket.io; this is the durable copy.
+model LogLine {
+  id      BigInt   @id @default(autoincrement())
+  ts      DateTime @default(now())
+  level   String
+  source  String
+  message String
+
+  runId String
+  run   Run    @relation(fields: [runId], references: [id], onDelete: Cascade)
+
+  @@index([runId, id])
+}

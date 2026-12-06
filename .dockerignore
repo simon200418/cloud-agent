@@ -1,0 +1,62 @@
+# Everything in this file is excluded from the *build context*: the tarball
+# the Docker CLI sends to the daemon before the first instruction runs.
+#
+# Two reasons this matters more than it looks:
+#
+#  1. Speed. The whole context is uploaded on every build, before any layer
+#     cache is consulted. A 500MB node_modules makes every build slow even
+#     when nothing changed.
+#
+#  2. Correctness and secrecy. `COPY . .` copies whatever is in the context.
+#     Without this file, a local .env with real GitHub App credentials, and
+#     a .git directory containing every secret ever committed and reverted,
+#     end up inside the image — and an image layer is forever, even if a
+#     later RUN deletes the file.
+#
+# A host-built node_modules is also wrong, not just large: native modules
+# (and Prisma's query engine) are compiled per platform. Copying macOS/arm64
+# binaries into a linux/amd64 image produces runtime errors that look like
+# anything but the real cause. The image installs its own.
+
+node_modules
+**/node_modules
+dist
+build
+coverage
+
+.git
+.gitignore
+.github
+
+# Secrets. The leading-dot glob plus the explicit names: belt and braces.
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/
+
+# Local service state and tooling noise
+.vscode
+.idea
+.DS_Store
+npm-debug.log*
+*.log
+tmp/
+.cache
+
+# Not needed to build or run the server image
+docs
+deploy
+test
+Makefile
+README.md
+docker-compose.yml
+
+# The sandbox image is built separately (`make sandbox-image`) with its own
+# Dockerfile. It must not be part of the control-plane image's context.
+docker
+
+# Prisma is NOT ignored: prisma/schema.prisma is required by `prisma
+# generate` in the build stage and by `prisma migrate deploy` at release
+# time. Listed here only so the omission reads as deliberate.

@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>cloud-agent</title>
+    <meta name="color-scheme" content="dark light" />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body data-view="list">
+    <div class="app">
+      <header class="topbar">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true"></span>
+          <span class="brand-name">cloud-agent</span>
+        </div>
+
+        <div class="topbar-end">
+          <div class="conn" id="conn" data-state="disconnected">
+            <span class="conn-dot" aria-hidden="true"></span>
+            <span id="conn-text">disconnected</span>
+          </div>
+
+          <!--
+            DEV PLACEHOLDER. The server's current authenticator treats the
+            bearer token as the user id (createDevAuthenticator in
+            src/server/app.ts). This disclosure exists so the UI can be used
+            before real OAuth lands. Remove the whole <details> when
+            UserAuthenticator gets a real implementation.
+          -->
+          <details class="token" id="token-details">
+            <summary>Token</summary>
+            <form class="token-body" id="token-form" autocomplete="off">
+              <label for="token">Bearer token</label>
+              <input id="token" name="token" type="text" spellcheck="false" placeholder="user id" />
+              <button type="submit" class="btn btn-primary">Save token</button>
+              <p class="hint">
+                Development placeholder. Until sign-in lands, the token is simply your user id.
+              </p>
+            </form>
+          </details>
+
+          <button
+            type="button"
+            class="icon-btn"
+            id="theme-toggle"
+            title="Switch theme"
+            aria-label="Switch theme"
+          >
+            <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
+              <circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.4" />
+              <path d="M8 1.75a6.25 6.25 0 0 0 0 12.5z" fill="currentColor" />
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <p class="banner" id="banner" hidden></p>
+
+      <main class="layout">
+        <aside class="sidebar">
+          <section class="panel">
+            <h2 class="panel-title">Start a run</h2>
+
+            <form class="form" id="new-run">
+              <div class="field">
+                <label for="installation">Account</label>
+                <select id="installation" name="installation" required hidden disabled></select>
+                <input
+                  id="installationId"
+                  name="installationId"
+                  type="number"
+                  min="1"
+                  step="1"
+                  inputmode="numeric"
+                  placeholder="GitHub installation id"
+                />
+                <p class="hint" id="installation-hint" hidden></p>
+              </div>
+
+              <div class="field">
+                <label for="repoFullName">Repository</label>
+                <input
+                  id="repoFullName"
+                  name="repoFullName"
+                  type="text"
+                  class="mono"
+                  required
+                  spellcheck="false"
+                  autocapitalize="off"
+                  autocorrect="off"
+                  placeholder="owner/repo"
+                />
+              </div>
+
+              <div class="field">
+                <label for="baseBranch">Base branch</label>
+                <input
+                  id="baseBranch"
+                  name="baseBranch"
+                  type="text"
+                  class="mono"
+                  required
+                  spellcheck="false"
+                  autocapitalize="off"
+                  autocorrect="off"
+                  value="main"
+                />
+              </div>
+
+              <div class="field">
+                <label for="task">Task</label>
+                <textarea
+                  id="task"
+                  name="task"
+                  rows="5"
+                  required
+                  placeholder="What should the agent do?"
+                ></textarea>
+              </div>
+
+              <button type="submit" class="btn btn-primary btn-block" id="new-run-submit">
+                Start run
+              </button>
+              <p class="form-error" id="new-run-error" hidden></p>
+            </form>
+          </section>
+
+          <section class="panel panel-runs">
+            <h2 class="panel-title">
+              Runs
+              <button type="button" class="btn-quiet" id="refresh-runs">Refresh</button>
+            </h2>
+            <ul class="run-list" id="run-list"></ul>
+            <p class="empty" id="runs-empty">
+              No runs yet. Describe a task above and the agent will pick it up.
+            </p>
+          </section>
+        </aside>
+
+        <section class="detail-col">
+          <article class="detail" id="detail" hidden>
+            <header class="detail-head">
+              <a class="back" href="#/">Back to runs</a>
+
+              <div class="detail-title">
+                <h2 class="mono" id="detail-repo">&nbsp;</h2>
+                <div class="detail-actions">
+                  <a
+                    class="btn"
+                    id="detail-pr"
+                    href="#"
+                    target="_blank"
+                    rel="noreferrer noopener"
+                    hidden
+                    >Open pull request</a
+                  >
+                  <button type="button" class="btn" id="cancel-run" hidden>Cancel run</button>
+                </div>
+              </div>
+
+              <dl class="meta" id="detail-meta"></dl>
+
+              <div class="progress" id="detail-progress"></div>
+
+              <p class="task" id="detail-task"></p>
+              <p class="run-error" id="detail-error" hidden></p>
+            </header>
+
+            <div class="log-head">
+              <span class="log-count" id="log-count">0 lines</span>
+              <span class="log-trunc" id="log-trunc" hidden></span>
+              <label class="follow">
+                <input type="checkbox" id="follow" checked />
+                <span>Follow tail</span>
+              </label>
+            </div>
+
+            <div class="log mono" id="log" tabindex="0" role="log" aria-label="Run output"></div>
+          </article>
+
+          <div class="placeholder" id="detail-empty">
+            <p class="placeholder-lead">Pick a run to watch it work.</p>
+            <p class="placeholder-sub">
+              Output streams here line by line, from clone through to the pull request.
+            </p>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>

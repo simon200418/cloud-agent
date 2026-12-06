@@ -1,0 +1,1151 @@
+/*
+ * cloud-agent web UI.
+ *
+ * Two rules hold this design together:
+ *
+ *   1. Colour is reserved for run state. Buttons, links, borders and
+ *      headings are all greys. Because colour is scarce, a failed run is
+ *      visible from across the room.
+ *
+ *   2. Monospace means the machine said it (repo names, branches, run ids,
+ *      timestamps, log output). Sans means a person said it (headings,
+ *      labels, buttons, the task the user typed). The split carries
+ *      information; it is not texture.
+ *
+ * No web fonts: the server runs helmet with default-src 'self', and this
+ * directory has no external dependencies left apart from the vendored
+ * socket.io client. System stacks only.
+ */
+
+/* ------------------------------------------------------------------ */
+/* Tokens                                                              */
+/* ------------------------------------------------------------------ */
+
+:root {
+  color-scheme: dark;
+
+  --bg: #0f1217;
+  --bg-sunken: #0a0d11;
+  --surface: #151920;
+  --surface-2: #1b202a;
+  --line: #252b36;
+  --line-soft: #1c212b;
+
+  --text: #dfe3ea;
+  --text-2: #a2aab9;
+  --text-3: #6f7889;
+
+  --live: #e0a53c;
+  --ok: #62a383;
+  --bad: #d4695c;
+  --focus: #7ba0dc;
+
+  --shade: rgb(255 255 255 / 5%);
+  --shade-strong: rgb(255 255 255 / 9%);
+  --bad-wash: rgb(212 105 92 / 10%);
+  --live-wash: rgb(224 165 60 / 9%);
+
+  --font-ui: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, "SF Mono", "JetBrains Mono", Menlo, Consolas,
+    "Liberation Mono", monospace;
+
+  --t-micro: 0.6875rem;
+  --t-small: 0.75rem;
+  --t-base: 0.8125rem;
+  --t-mid: 0.9375rem;
+  --t-head: 1.375rem;
+
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --s5: 24px;
+  --s6: 32px;
+
+  --topbar-h: 48px;
+  --sidebar-w: 332px;
+}
+
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    color-scheme: light;
+
+    --bg: #f3f4f7;
+    --bg-sunken: #ffffff;
+    --surface: #ffffff;
+    --surface-2: #eceef2;
+    --line: #d9dde4;
+    --line-soft: #e6e9ee;
+
+    --text: #171a21;
+    --text-2: #525b6b;
+    --text-3: #818a9a;
+
+    --live: #a9731a;
+    --ok: #2f7a56;
+    --bad: #b2443a;
+    --focus: #3c6fc2;
+
+    --shade: rgb(16 20 28 / 4%);
+    --shade-strong: rgb(16 20 28 / 7%);
+    --bad-wash: rgb(178 68 58 / 8%);
+    --live-wash: rgb(169 115 26 / 10%);
+  }
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+
+  --bg: #f3f4f7;
+  --bg-sunken: #ffffff;
+  --surface: #ffffff;
+  --surface-2: #eceef2;
+  --line: #d9dde4;
+  --line-soft: #e6e9ee;
+
+  --text: #171a21;
+  --text-2: #525b6b;
+  --text-3: #818a9a;
+
+  --live: #a9731a;
+  --ok: #2f7a56;
+  --bad: #b2443a;
+  --focus: #3c6fc2;
+
+  --shade: rgb(16 20 28 / 4%);
+  --shade-strong: rgb(16 20 28 / 7%);
+  --bad-wash: rgb(178 68 58 / 8%);
+  --live-wash: rgb(169 115 26 / 10%);
+}
+
+/* ------------------------------------------------------------------ */
+/* Base                                                                */
+/* ------------------------------------------------------------------ */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+/* Several blocks below set display, which would otherwise beat the UA rule
+   for [hidden]. The app toggles visibility through that attribute. */
+[hidden] {
+  display: none !important;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: var(--t-base);
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+h3,
+p,
+dl,
+dd,
+figure {
+  margin: 0;
+}
+
+ul,
+ol {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+a {
+  color: var(--text);
+  text-decoration-color: var(--line);
+  text-underline-offset: 3px;
+}
+
+a:hover {
+  text-decoration-color: var(--text-3);
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-variant-ligatures: none;
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+/* The page itself never scrolls. The log pane is the only scroller, so the
+   output stays full-bleed no matter how long the run gets. */
+.app {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  min-height: 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* Topbar                                                              */
+/* ------------------------------------------------------------------ */
+
+.topbar {
+  display: flex;
+  align-items: center;
+  gap: var(--s4);
+  height: var(--topbar-h);
+  flex: 0 0 auto;
+  padding: 0 var(--s4);
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  margin-right: auto;
+}
+
+/* A miniature of the stage rail, so the mark and the core device agree. */
+.brand-mark {
+  width: 15px;
+  height: 13px;
+  color: var(--text-3);
+  background: repeating-linear-gradient(90deg, currentColor 0 3px, transparent 3px 7px);
+}
+
+.brand-name {
+  font-family: var(--font-mono);
+  font-size: var(--t-base);
+  letter-spacing: 0.01em;
+  color: var(--text);
+}
+
+.topbar-end {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+}
+
+.conn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: var(--t-micro);
+  color: var(--text-3);
+  max-width: 22ch;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.conn-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  background: var(--text-3);
+}
+
+.conn[data-state="connected"] .conn-dot {
+  background: var(--ok);
+}
+
+.conn[data-state="connecting"] .conn-dot {
+  background: var(--live);
+}
+
+.conn[data-state="disconnected"] .conn-dot {
+  background: var(--bad);
+}
+
+/* Dev token disclosure -------------------------------------------- */
+
+.token {
+  position: relative;
+}
+
+.token > summary {
+  list-style: none;
+  cursor: pointer;
+  font-size: var(--t-small);
+  color: var(--text-2);
+  padding: 3px var(--s2);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+}
+
+.token > summary::-webkit-details-marker {
+  display: none;
+}
+
+.token > summary:hover {
+  color: var(--text);
+}
+
+.token-body {
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + 6px);
+  right: 0;
+  width: 272px;
+  max-width: calc(100vw - 2 * var(--s3));
+  display: grid;
+  gap: var(--s2);
+  padding: var(--s3);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 28%);
+}
+
+/* Theme toggle ----------------------------------------------------- */
+
+.icon-btn {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 24px;
+  padding: 0;
+  color: var(--text-3);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  cursor: pointer;
+}
+
+.icon-btn:hover {
+  color: var(--text);
+}
+
+/* ------------------------------------------------------------------ */
+/* Banner                                                              */
+/* ------------------------------------------------------------------ */
+
+.banner {
+  flex: 0 0 auto;
+  padding: var(--s2) var(--s4);
+  font-size: var(--t-small);
+  color: var(--bad);
+  background: var(--bad-wash);
+  border-bottom: 1px solid var(--line);
+}
+
+/* ------------------------------------------------------------------ */
+/* Layout                                                              */
+/* ------------------------------------------------------------------ */
+
+.layout {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
+}
+
+.sidebar {
+  min-height: 0;
+  overflow-y: auto;
+  border-right: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.detail-col {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* ------------------------------------------------------------------ */
+/* Panels and forms                                                    */
+/* ------------------------------------------------------------------ */
+
+.panel {
+  padding: var(--s4);
+  border-bottom: 1px solid var(--line);
+}
+
+.panel-runs {
+  border-bottom: none;
+}
+
+.panel-title {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--s2);
+  margin-bottom: var(--s3);
+  font-size: var(--t-mid);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.form {
+  display: grid;
+  gap: var(--s3);
+}
+
+.field {
+  display: grid;
+  gap: 5px;
+}
+
+label {
+  font-size: var(--t-small);
+  color: var(--text-2);
+}
+
+input,
+select,
+textarea {
+  font-family: var(--font-ui);
+  font-size: var(--t-base);
+  line-height: 1.45;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  padding: 6px 8px;
+  width: 100%;
+  min-width: 0;
+}
+
+input.mono,
+textarea {
+  font-family: var(--font-mono);
+}
+
+textarea {
+  resize: vertical;
+  min-height: 72px;
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: var(--text-3);
+}
+
+input:hover,
+select:hover,
+textarea:hover {
+  border-color: var(--text-3);
+}
+
+select {
+  appearance: none;
+  background-image: linear-gradient(45deg, transparent 50%, var(--text-3) 50%),
+    linear-gradient(135deg, var(--text-3) 50%, transparent 50%);
+  background-position: calc(100% - 15px) 52%, calc(100% - 10px) 52%;
+  background-size: 5px 5px, 5px 5px;
+  background-repeat: no-repeat;
+  padding-right: 26px;
+}
+
+.hint {
+  font-size: var(--t-micro);
+  line-height: 1.45;
+  color: var(--text-3);
+}
+
+/* Buttons ---------------------------------------------------------- */
+
+.btn {
+  display: inline-block;
+  font-family: var(--font-ui);
+  font-size: var(--t-small);
+  line-height: 1.4;
+  color: var(--text);
+  text-decoration: none;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  padding: 5px 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.btn:hover {
+  background: var(--shade-strong);
+  border-color: var(--text-3);
+}
+
+.btn-primary {
+  background: var(--text);
+  border-color: var(--text);
+  color: var(--bg);
+  font-weight: 550;
+}
+
+.btn-primary:hover {
+  background: var(--text-2);
+  border-color: var(--text-2);
+}
+
+.btn-primary:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.btn-block {
+  width: 100%;
+  padding: 7px 11px;
+  text-align: center;
+}
+
+.btn-quiet {
+  font-family: var(--font-ui);
+  font-size: var(--t-small);
+  color: var(--text-3);
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-color: var(--line);
+  text-underline-offset: 3px;
+}
+
+.btn-quiet:hover {
+  color: var(--text);
+}
+
+.form-error,
+.run-error {
+  font-family: var(--font-mono);
+  font-size: var(--t-micro);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--bad);
+  background: var(--bad-wash);
+  border-left: 2px solid var(--bad);
+  padding: var(--s2) var(--s3);
+}
+
+/* ------------------------------------------------------------------ */
+/* Stage rail — the core device                                        */
+/* ------------------------------------------------------------------ */
+
+/*
+ * A run is a pipeline with a fixed shape: queued, starting, cloning,
+ * running, pushing. The rail draws that shape, so the state reads as a
+ * position rather than as a colour. Terminal runs replace the rail with an
+ * outcome mark whose SHAPE differs (filled, hollow, dashed, dotted), which
+ * keeps all nine states apart with colour switched off.
+ */
+
+.rail {
+  display: flex;
+  gap: 2px;
+  flex: 0 0 auto;
+}
+
+.rail-seg {
+  display: block;
+  width: 9px;
+  height: 3px;
+  background: var(--line);
+}
+
+.rail-seg[data-state="done"] {
+  background: var(--text-3);
+}
+
+.rail-seg[data-state="active"] {
+  background: var(--live);
+  animation: breathe 1.7s ease-in-out infinite;
+}
+
+.rail[data-outcome="succeeded"] .rail-seg {
+  background: var(--ok);
+}
+
+.rail[data-outcome="failed"] .rail-seg,
+.rail[data-outcome="timed_out"] .rail-seg {
+  background: var(--bad);
+  opacity: 0.4;
+}
+
+.rail[data-outcome="cancelled"] .rail-seg {
+  background: var(--line);
+}
+
+/* The single looping animation in the whole interface. */
+@keyframes breathe {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+/* Outcome mark ----------------------------------------------------- */
+
+.mark {
+  display: block;
+  width: 9px;
+  height: 9px;
+  flex: 0 0 auto;
+  border: 1.5px solid var(--text-3);
+}
+
+.mark[data-status="succeeded"] {
+  background: var(--ok);
+  border-color: var(--ok);
+}
+
+.mark[data-status="failed"] {
+  border-color: var(--bad);
+}
+
+.mark[data-status="timed_out"] {
+  border-style: dashed;
+  border-color: var(--bad);
+}
+
+.mark[data-status="cancelled"] {
+  border-style: dotted;
+  border-color: var(--text-3);
+}
+
+/* Status word ------------------------------------------------------ */
+
+.status-word {
+  font-family: var(--font-mono);
+  font-size: var(--t-micro);
+  color: var(--text-2);
+  white-space: nowrap;
+}
+
+.status-word[data-live="true"] {
+  color: var(--live);
+}
+
+.status-word[data-status="succeeded"] {
+  color: var(--ok);
+}
+
+.status-word[data-status="failed"],
+.status-word[data-status="timed_out"] {
+  color: var(--bad);
+}
+
+/* ------------------------------------------------------------------ */
+/* Run list                                                            */
+/* ------------------------------------------------------------------ */
+
+.run-list {
+  display: grid;
+  gap: 1px;
+}
+
+.run-item {
+  display: grid;
+  gap: 3px;
+  width: 100%;
+  text-align: left;
+  font-family: var(--font-ui);
+  color: inherit;
+  background: none;
+  border: none;
+  border-left: 2px solid transparent;
+  padding: var(--s2) var(--s2) var(--s2) 10px;
+  cursor: pointer;
+}
+
+.run-item:hover {
+  background: var(--shade);
+}
+
+.run-item[aria-current="true"] {
+  background: var(--shade-strong);
+  border-left-color: var(--text-2);
+}
+
+.run-item[data-live="true"] {
+  border-left-color: var(--live);
+}
+
+.run-item[aria-current="true"][data-live="true"] {
+  border-left-color: var(--live);
+}
+
+.run-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  min-width: 0;
+}
+
+.run-repo {
+  font-family: var(--font-mono);
+  font-size: var(--t-base);
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.run-when {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: var(--t-micro);
+  color: var(--text-3);
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+
+.run-sub {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s2);
+  font-size: var(--t-small);
+  color: var(--text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.run-sub .status-word {
+  flex: 0 0 auto;
+}
+
+.run-task {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.empty {
+  font-size: var(--t-small);
+  line-height: 1.55;
+  color: var(--text-3);
+  max-width: 34ch;
+}
+
+/* ------------------------------------------------------------------ */
+/* Detail                                                              */
+/* ------------------------------------------------------------------ */
+
+.detail {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1 1 auto;
+}
+
+.detail-head {
+  flex: 0 0 auto;
+  display: grid;
+  gap: var(--s3);
+  padding: var(--s4);
+  border-bottom: 1px solid var(--line);
+}
+
+.back {
+  display: none;
+  font-size: var(--t-small);
+  color: var(--text-3);
+  width: max-content;
+}
+
+.detail-title {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--s3);
+  flex-wrap: wrap;
+}
+
+.detail-title h2 {
+  font-size: var(--t-head);
+  font-weight: 500;
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+  overflow-wrap: anywhere;
+}
+
+.detail-actions {
+  display: flex;
+  gap: var(--s2);
+  flex: 0 0 auto;
+}
+
+/* Meta: key/value pairs on a rule, not a string joined with separators. */
+.meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px var(--s5);
+  padding-top: var(--s2);
+  border-top: 1px solid var(--line-soft);
+}
+
+.meta > div {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s2);
+  min-width: 0;
+}
+
+.meta dt {
+  font-size: var(--t-micro);
+  color: var(--text-3);
+}
+
+.meta dd {
+  font-family: var(--font-mono);
+  font-size: var(--t-small);
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Progress rail, labelled ------------------------------------------ */
+
+.progress {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  flex-wrap: wrap;
+}
+
+.stages {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 3px;
+  flex: 1 1 260px;
+  max-width: 520px;
+}
+
+.stage {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+
+.stage-bar {
+  height: 3px;
+  background: var(--line);
+}
+
+.stage[data-state="done"] .stage-bar {
+  background: var(--text-3);
+}
+
+.stage[data-state="active"] .stage-bar {
+  background: var(--live);
+  animation: breathe 1.7s ease-in-out infinite;
+}
+
+.stages[data-outcome="succeeded"] .stage-bar {
+  background: var(--ok);
+}
+
+.stages[data-outcome="failed"] .stage-bar,
+.stages[data-outcome="timed_out"] .stage-bar {
+  background: var(--bad);
+  opacity: 0.4;
+}
+
+.stage-name {
+  font-family: var(--font-mono);
+  font-size: var(--t-micro);
+  color: var(--text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stage[data-state="active"] .stage-name {
+  color: var(--live);
+}
+
+.stage[data-state="done"] .stage-name {
+  color: var(--text-2);
+}
+
+.outcome {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: 0 0 auto;
+  padding-bottom: 17px;
+}
+
+.outcome .status-word {
+  font-size: var(--t-small);
+}
+
+.task {
+  font-size: var(--t-base);
+  line-height: 1.6;
+  color: var(--text-2);
+  max-width: 76ch;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 7.7em;
+  overflow-y: auto;
+  padding-left: var(--s3);
+  border-left: 2px solid var(--line);
+}
+
+/* ------------------------------------------------------------------ */
+/* Log                                                                 */
+/* ------------------------------------------------------------------ */
+
+.log-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  padding: 6px var(--s4);
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+  font-family: var(--font-mono);
+  font-size: var(--t-micro);
+  color: var(--text-3);
+}
+
+.log-count {
+  flex: 0 0 auto;
+}
+
+.log-trunc {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.follow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  flex: 0 0 auto;
+  font-family: var(--font-mono);
+  font-size: var(--t-micro);
+  color: var(--text-3);
+  cursor: pointer;
+  user-select: none;
+}
+
+.follow input {
+  width: 12px;
+  height: 12px;
+  padding: 0;
+  margin: 0;
+  accent-color: var(--text-2);
+  cursor: pointer;
+}
+
+.log {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  background: var(--bg-sunken);
+  padding: var(--s2) 0 var(--s5);
+  font-size: 0.78125rem;
+  line-height: 1.6;
+  font-variant-numeric: tabular-nums;
+}
+
+.log-line {
+  display: grid;
+  grid-template-columns: max-content max-content minmax(0, 1fr);
+  gap: 0 var(--s3);
+  padding: 0 var(--s4) 0 14px;
+  border-left: 2px solid transparent;
+}
+
+.log-line:hover {
+  background: var(--shade);
+}
+
+.log-line .ts {
+  color: var(--text-3);
+}
+
+.log-line .src {
+  color: var(--text-3);
+  width: 7ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.log-line .msg {
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.log-line[data-level="debug"] {
+  color: var(--text-3);
+}
+
+.log-line[data-level="debug"] .msg {
+  color: var(--text-3);
+}
+
+.log-line[data-level="warn"] {
+  border-left-color: var(--live);
+  background: var(--live-wash);
+}
+
+.log-line[data-level="warn"] .msg {
+  color: var(--live);
+}
+
+.log-line[data-level="error"] {
+  border-left-color: var(--bad);
+  background: var(--bad-wash);
+}
+
+.log-line[data-level="error"] .msg {
+  color: var(--bad);
+}
+
+.log-notice {
+  margin: 0 var(--s4) var(--s2) 14px;
+  padding: var(--s1) 0;
+  color: var(--text-3);
+  border-bottom: 1px dashed var(--line);
+}
+
+/* ------------------------------------------------------------------ */
+/* Empty state                                                         */
+/* ------------------------------------------------------------------ */
+
+.placeholder {
+  flex: 1 1 auto;
+  display: grid;
+  align-content: center;
+  gap: var(--s2);
+  padding: var(--s6) var(--s5);
+  max-width: 46ch;
+}
+
+.placeholder-lead {
+  font-size: var(--t-mid);
+  color: var(--text-2);
+}
+
+.placeholder-sub {
+  font-size: var(--t-base);
+  line-height: 1.6;
+  color: var(--text-3);
+}
+
+/* ------------------------------------------------------------------ */
+/* Narrow screens                                                      */
+/* ------------------------------------------------------------------ */
+
+@media (min-width: 881px) {
+  .outcome[data-live="true"] {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+
+@media (max-width: 880px) {
+  :root {
+    --sidebar-w: 100%;
+  }
+
+  .layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .sidebar {
+    border-right: none;
+  }
+
+  body[data-view="detail"] .sidebar {
+    display: none;
+  }
+
+  body[data-view="list"] .detail-col {
+    display: none;
+  }
+
+  .back {
+    display: block;
+  }
+
+  .detail-head,
+  .panel {
+    padding: var(--s3);
+  }
+
+  .log-head {
+    padding: 6px var(--s3);
+  }
+
+  /* Two rows per entry: who and when on top, the message across the full
+     width below. Three narrow columns would wrap every line to shreds. */
+  .log-line {
+    grid-template-columns: max-content minmax(0, 1fr);
+    padding-right: var(--s3);
+    margin-bottom: 3px;
+  }
+
+  .log-line .ts {
+    grid-area: 1 / 1;
+  }
+
+  .log-line .src {
+    grid-area: 1 / 2;
+    width: auto;
+    justify-self: start;
+  }
+
+  .log-line .msg {
+    grid-area: 2 / 1 / 3 / 3;
+  }
+
+  .token-body {
+    position: fixed;
+    top: calc(var(--topbar-h) + 6px);
+    right: var(--s3);
+    left: var(--s3);
+    width: auto;
+    max-width: none;
+  }
+
+  .stage-name {
+    display: none;
+  }
+
+  .outcome {
+    padding-bottom: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rail-seg[data-state="active"],
+  .stage[data-state="active"] .stage-bar {
+    animation: none;
+  }
+}

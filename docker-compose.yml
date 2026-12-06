@@ -1,0 +1,133 @@
+# Local development backing services: Postgres and Redis.
+#
+# WHAT THIS FILE IS NOT
+# ---------------------
+# This compose file does not run the application. It runs the two stateful
+# things the application talks to. The API and the worker run on your laptop
+# with `make dev` / `make worker`, directly on the host.
+#
+# That split is deliberate and it is the same split used in production (see
+# deploy/README.md): the control plane needs the Docker socket to spawn
+# sandbox containers, and handing a container the Docker socket hands it the
+# host. So the control plane stays outside Docker, and only the boring
+# stateful services go inside it.
+#
+# Compose files have not needed a `version:` key since Compose v2; modern
+# Docker warns if you include one.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: cloud-agent-postgres
+    restart: unless-stopped
+
+    # These are development credentials and they are in version control on
+    # purpose. Real credentials live in a file git never sees — see
+    # deploy/README.md, "Where secrets live". If you ever feel tempted to
+    # paste a production password here, that is the signal that this file
+    # has drifted out of its job.
+    environment:
+      POSTGRES_USER: cloudagent
+      POSTGRES_PASSWORD: cloudagent
+      POSTGRES_DB: cloudagent
+
+    # ---------------------------------------------------------------------
+    # THE LOCALHOST BINDING. Read this one.
+    # ---------------------------------------------------------------------
+    # "5432:5432" means "bind the host side to 0.0.0.0" — every network
+    # interface on this machine, including the Wi-Fi one. On a laptop behind
+    # a router that is merely untidy. On a cloud VM with a public IP it means
+    # your database is on the internet, and internet-wide scanners find an
+    # open 5432 in minutes, not days. Postgres with a weak password and no
+    # TLS is then a full compromise: read everything, write everything, and
+    # in some configurations run commands on the host.
+    #
+    # "127.0.0.1:5432:5432" binds the host side to the loopback interface
+    # only. Packets from outside the machine cannot reach it at all — not
+    # "are rejected", cannot reach it. There is no password to guess because
+    # there is no route.
+    #
+    # Note that Docker publishes ports by writing iptables rules, which sit
+    # in front of most host firewalls. ufw will happily tell you 5432 is
+    # blocked while Docker is quietly forwarding it. The explicit 127.0.0.1
+    # prefix is the thing that is actually load-bearing; do not rely on a
+    # host firewall to undo a 0.0.0.0 publish.
+    #
+    # The same rule holds in production, where these ports should not be
+    # published at all.
+    ports:
+      - "127.0.0.1:5432:5432"
+
+    # A named volume, not a bind mount to ./data.
+    #
+    # Named volumes are managed by Docker, live outside the project tree
+    # (so they cannot be accidentally committed or deleted by a `git clean`),
+    # and on macOS/Windows they avoid the VM filesystem-sharing layer, which
+    # is where most "why is Postgres slow in Docker" complaints come from.
+    # `make down` keeps them; `docker compose down -v` destroys them.
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+
+    # A healthcheck turns "the container is running" into "the service is
+    # ready". Those are different: Postgres spends a few seconds after start
+    # initialising before it accepts connections, and an app that connects
+    # during that window crashes with a confusing error.
+    #
+    # `pg_isready` is the cheap, correct probe. The -U flag matters: without
+    # it pg_isready uses the OS user (root), gets a role-does-not-exist
+    # error, and reports unhealthy forever.
+    #
+    # start_period is the grace window: failures during it do not count
+    # toward `retries`, which is what stops a slow first boot (initdb runs
+    # once, on an empty volume) from being marked unhealthy.
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cloudagent -d cloudagent"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+
+  redis:
+    image: redis:7-alpine
+    container_name: cloud-agent-redis
+    restart: unless-stopped
+
+    # Redis carries two different kinds of traffic here:
+    #   - BullMQ job state for the run queue (src/queue)
+    #   - pub/sub fan-out for live log streaming (src/logbus)
+    #
+    # Only the first is worth any durability, and not much: a lost job is a
+    # run that has to be restarted, and the Run row in Postgres is the
+    # durable record either way. appendonly yes with everysec fsync is the
+    # cheap middle setting — at most one second of job state is lost on a
+    # hard kill, and we never pay a per-write fsync.
+    #
+    # Log pub/sub is explicitly lossy by design (see the back-pressure notes
+    # in src/logbus/redis-bus.ts), so it needs no persistence at all.
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec"]
+
+    # Same loopback reasoning as Postgres, and more urgent: Redis has no
+    # authentication by default. An exposed Redis is not "a database someone
+    # might guess into" — it is an open shell. The classic attack writes an
+    # SSH key into the host's authorized_keys using Redis' own CONFIG SET
+    # and SAVE commands. This port must never face a network.
+    ports:
+      - "127.0.0.1:6379:6379"
+
+    volumes:
+      - redis-data:/data
+
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
+# Declaring volumes here is what makes them *named* rather than anonymous.
+# Anonymous volumes are created fresh on every `up` and orphaned on every
+# `down`, which is how people end up with 40GB of unreferenced Docker data
+# and a database that mysteriously resets.
+volumes:
+  postgres-data:
+  redis-data:

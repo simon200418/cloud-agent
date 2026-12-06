@@ -1,0 +1,191 @@
+# systemd unit for the cloud-agent control plane (the Express API).
+#
+# Install:  sudo cp deploy/cloud-agent.service /etc/systemd/system/
+#           sudo systemctl daemon-reload
+#           sudo systemctl enable --now cloud-agent
+#
+# THE WORKER IS A SECOND UNIT. Copy this file to cloud-agent-worker.service
+# and change exactly two lines: Description, and ExecStart to
+# `/usr/bin/node /opt/cloud-agent/current/dist/worker/index.js`. They are
+# separate services so a worker that wedges on a bad run does not take the
+# HTTP API down with it, and so each can be restarted alone.
+#
+# WHY SYSTEMD AND NOT DOCKER FOR THIS PROCESS: this service calls the Docker
+# daemon to create sandbox containers. Running it inside a container would
+# mean mounting /var/run/docker.sock into that container, which grants it
+# root on the host. deploy/README.md explains that in full. The short
+# version: the thing that controls Docker lives outside Docker.
+
+[Unit]
+Description=cloud-agent control plane (API)
+Documentation=file:///opt/cloud-agent/current/deploy/README.md
+
+# Ordering, and why each of these is here.
+#
+# After= is ordering only. It says "do not start me before these have
+# started", and says nothing about requiring them.
+#
+# network-online.target, not network.target: network.target is reached when
+# the networking stack is configured, which can be before an interface has
+# an address and a route. Binding a socket or dialling Postgres a moment too
+# early gives you EADDRNOTAVAIL or a DNS failure on every boot, and a
+# Restart=always loop that papers over it noisily.
+After=network-online.target docker.service
+Wants=network-online.target
+
+# Requires= is a dependency, not just ordering: if docker.service fails to
+# start, this unit is not started either, and if docker.service is stopped,
+# this is stopped with it. That is correct here — without the Docker daemon
+# this process can accept runs it has no way to execute, which is a worse
+# failure than being down. BindsTo= would be stricter still (stop on any
+# docker exit, including a crash); Requires= is the right strength, because
+# a daemon restart during a deploy should not require manually restarting
+# this service.
+Requires=docker.service
+
+# Give up restarting if the service fails 5 times within 60s. Without this
+# pair, Restart=always plus a config error (a missing env var, say) is an
+# infinite crash loop that spins a CPU and fills the journal. With it,
+# systemd enters a failed state and stops, which is a condition monitoring
+# can actually see.
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+# Type=simple means "the process you exec IS the service" — systemd marks it
+# active immediately. The app does not fork or write a pidfile, so this is
+# correct. Type=notify would be better (the app would tell systemd when it
+# is really ready, via sd_notify) but requires app support.
+
+User=cloud-agent
+Group=cloud-agent
+
+# ---------------------------------------------------------------------------
+# The Docker socket grant. This is the most security-relevant line in the
+# deployment, so it is stated rather than hidden.
+# ---------------------------------------------------------------------------
+# The cloud-agent user is a member of the `docker` group, which is what lets
+# it talk to /var/run/docker.sock and create sandbox containers. Membership
+# of that group is equivalent to passwordless root on this host: anyone who
+# can reach the Docker API can start a privileged container that mounts /
+# and read or write anything.
+#
+# It is granted here because this service's entire job is creating
+# containers, and it is contained by: this user owning nothing else, the
+# host running nothing else, and the hardening directives below. Read the
+# full argument in deploy/README.md before copying this pattern anywhere.
+SupplementaryGroups=docker
+
+WorkingDirectory=/opt/cloud-agent/current
+
+# Secrets live in a root-owned 0640 file readable by the cloud-agent group,
+# NOT in this unit file and NOT in Environment= lines. Anything in a unit
+# file is visible to every user on the box via `systemctl show` and
+# `systemd-analyze`. See "Where secrets live" in the README.
+#
+# The leading `-` on the second path means "do not fail if this file is
+# absent": the first is required, the second is an optional per-host
+# override. Without the dash, a missing file is a start failure.
+EnvironmentFile=/etc/cloud-agent/cloud-agent.env
+EnvironmentFile=-/etc/cloud-agent/cloud-agent.local.env
+
+Environment=NODE_ENV=production
+
+# Absolute path. systemd does not use $PATH to resolve ExecStart, and the
+# error when you give it a bare `node` is not obvious.
+#
+# /opt/cloud-agent/current is a SYMLINK to a timestamped release directory.
+# That is what makes rollback a symlink swap and a restart rather than a
+# re-deploy. WorkingDirectory resolves it at start time, so each restart
+# picks up whatever `current` points at now.
+ExecStart=/usr/bin/node /opt/cloud-agent/current/dist/index.js
+
+# Restart on everything: crashes, non-zero exits, and clean exits too. A
+# clean exit from a server process is still a server that is no longer
+# serving. `on-failure` would leave `process.exit(0)` undetected.
+Restart=always
+RestartSec=5s
+
+# SIGTERM first, then SIGKILL after the timeout. 30s is chosen to be longer
+# than a graceful shutdown (drain HTTP connections, let the worker finish or
+# requeue its current job, close Postgres and Redis) and short enough that a
+# deploy does not stall. The app must handle SIGTERM for this to mean
+# anything; if it does not, every restart is a hard kill.
+KillSignal=SIGTERM
+TimeoutStopSec=30
+
+# ---------------------------------------------------------------------------
+# Resource limits.
+# ---------------------------------------------------------------------------
+# These are cgroup limits, enforced by the kernel. The reason they exist is
+# blast radius: on a single host the control plane, the worker, Postgres,
+# Redis and every sandbox container share one machine's RAM. Without a cap,
+# a control-plane memory leak takes down the database too, and the host OOM
+# killer picks its victim by heuristic rather than by what you would choose.
+#
+# MemoryMax is a hard ceiling — exceed it and this cgroup is OOM-killed,
+# alone. MemoryHigh is softer: past it the kernel throttles and reclaims
+# aggressively first, which usually turns a sudden kill into visible
+# slowness you can catch. Set High below Max and you get a warning shot.
+#
+# Tune these to the instance. The values below suit a 4GB host where
+# sandboxes need the rest; they are a starting point, not a measurement.
+MemoryHigh=512M
+MemoryMax=768M
+
+# CPUQuota=100% means one full core (200% would be two). A busy run loop
+# should not be able to starve sshd and lock you out of your own box.
+CPUQuota=100%
+
+# Caps threads+processes. Bounds a runaway fork/thread leak.
+TasksMax=512
+
+# File descriptor limit. socket.io connections, Postgres and Redis sockets,
+# and Docker API streams are all file descriptors; the default soft limit of
+# 1024 is reachable. EMFILE under load is a miserable thing to diagnose.
+LimitNOFILE=65535
+
+# ---------------------------------------------------------------------------
+# Hardening.
+# ---------------------------------------------------------------------------
+# This process is in the docker group, so none of this stops a determined
+# escape via the Docker API — see the README. What it does do is contain
+# ordinary bugs and reduce what a non-Docker-mediated compromise reaches.
+# Cheap, and worth having.
+
+# Read-only view of the entire filesystem, with explicit exceptions below.
+ProtectSystem=strict
+# /home, /root and /run/user become inaccessible.
+ProtectHome=yes
+# A private /tmp, unshared with any other service.
+PrivateTmp=yes
+# The only writable paths this service gets.
+ReadWritePaths=/var/log/cloud-agent /opt/cloud-agent/shared
+# The socket must stay reachable: ProtectSystem=strict does not cover /run,
+# but being explicit documents the requirement.
+ReadWritePaths=/run/docker.sock
+
+# No setuid/setgid binary can gain privileges from here.
+NoNewPrivileges=yes
+# Block the classic privilege-escalation surfaces.
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+# Only these socket families. Drops AF_PACKET (raw sockets) and friends.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+# Logs go to the journal via stdout/stderr. The app logs structured JSON
+# through pino; the journal captures it, and `journalctl -u cloud-agent` is
+# the one place to look. A SyslogIdentifier keeps it greppable when several
+# units are interleaved.
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=cloud-agent
+
+[Install]
+# `systemctl enable` creates the symlink that starts this at boot. A host
+# that reboots and does not come back is a worse outage than the reboot.
+WantedBy=multi-user.target
